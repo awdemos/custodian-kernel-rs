@@ -1,6 +1,6 @@
 # custodian-kernel (Rust port)
 
-A Rust implementation of the [custodian-kernel](https://github.com/KeyArgo/custodian-kernel) authority-and-spend kernel for AI agents.
+A Rust implementation of the [custodian-kernel](https://github.com/KeyArgo/custodian-kernel) authority-and-spend kernel for AI agents. It sits outside the agent and checks each proposed action against a policy before the action runs.
 
 > **Disclaimer:** This is beta software. Use it at your own risk. It is not a substitute for financial, legal, or safety review, and the maintainers assume no liability for decisions made by agents governed by this crate.
 
@@ -8,58 +8,39 @@ The model proposes. The kernel decides. The ledger records. The kill switch stop
 
 ## What it does
 
-This crate enforces spend and authority rules *outside* the agent's own process. An agent (or any caller) submits a `SpendRequest`. The kernel evaluates it against a loaded policy, current authority state, daily spend envelope, kill-switch state, and opt-in gates such as margin or self-dealing checks. It returns one of three verdicts:
+The crate enforces spend and authority rules outside the agent's own process. An agent, or any caller, submits a `SpendRequest`. The kernel evaluates it against a loaded policy, the current authority state, the daily spend envelope (the maximum total spend allowed in a day), the kill-switch state, and opt-in gates such as margin or self-dealing checks. A band is a spend and authority level, for example `L0` for read-only work up to `L4` for larger amounts. It returns one of three verdicts:
 
-- `Autonomous` — execute now, no human involved.
-- `EscalationRequired` — over a cap or band rule; human approval needed.
-- `Denied` — kill switch engaged, self-dealing detected, margin too low, or policy explicitly denies.
+- `Autonomous`: execute now, no human involved.
+- `EscalationRequired`: over a cap or band rule, so human approval is needed.
+- `Denied`: kill switch engaged, self-dealing detected, margin too low, or the policy explicitly denies.
 
 Every executed, denied, escalated, or failed action can be written to an append-only SQLite audit log. Each autonomous action can produce a SHA-256 receipt whose fingerprint covers the function name, band, amount, description, verdict, reason, timing, output hash, and claim proof.
 
-## Project status
-
-This is a faithful port of the Python kernel's **core** model, not a complete reproduction. The public API is stable enough to build on, and the pieces omitted are deliberately left as well-defined seams so they can be added later without redesign.
-
-### What is ported
-
-- `Band` / `AuthorityState` / `SpendRequest` / `Decision` / `Verdict`
-- YAML policy loading and validation (`Policy`, `BandConfig`, `Rule`, `MatchCondition`, `EscalationConfig`)
-- Policy evaluation: per-band caps, session caps, daily envelope, margin gate, self-dealing detection, auto-downgrade (`band_after_task`), rule-based band assignment, fail-closed missing-band handling
-- `GovernContext` / `govern_call` wrapper for executing arbitrary async work under kernel control
-- `CustodianSession` and sub-sessions with parent-band ceiling enforcement
-- SQLite-backed `AuditLog` and `KillSwitch` with embedded migrations
-- `GovernedReceipt` with SHA-256 fingerprint and `verify()`
-- Representative bundled skill stubs (`http_get`, `shell_exec`, `stripe_refund_placeholder`)
-- Typed error hierarchy
-
-### What is intentionally excluded (for now)
-
-- **Human escalation backends** — e.g. Twilio Verify SMS approval. The original ships a `twilio_verify` backend that sends a code to an operator's phone and confirms it before allowing an escalated spend. That backend is **not implemented here**, but it is easy to add: implement the `ApprovalBackend` trait, wire it into `govern_call`'s `EscalationRequired` branch, and read `band_cfg.approval_backend` from the policy. The policy schema already reserves `approval_backend: "twilio_verify" | "none"`.
-- **102 bundled skills** — only three stubbed examples exist. Adding a real skill means implementing its executor and declaring a `band`/`description` in the registry.
-- **Claim-verification packs** — the deterministic claim verifier (`CONTRADICTED` / `VERIFIED` / `UNVERIFIABLE`) from the original is not ported.
-- **ASGI middleware** — the Python `CustodianMiddleware` for FastAPI/Flask/Starlette is not ported.
-- **State persistence beyond SQLite** — the original persisted `authority.json` and `pending_approval.json` on disk. This port keeps session state in memory and the audit/kill-switch state in SQLite.
+The crate is at version 0.1.0 and the API may change.
 
 ## Quick start
 
+Prerequisites: Rust 1.85 or newer (the crate uses edition 2024). Persistence uses SQLite through SQLx, which is pulled in as a dependency; no separate database server is required.
+
+From the repository root:
+
 ```bash
-cd custodian-kernel-rs
-cargo test              # 8 representative tests, all passing
+cargo test
 cargo run --example basic
 ```
 
-`setup_database` and `CustodianConfig::validate` create the necessary directories automatically.
+`examples/basic.rs` is the maintained example and shows the main entry points in one place. `setup_database` and `CustodianConfig::validate` create the directories they need automatically.
 
 ## Configuration
 
-Environment variables (all optional):
+Environment variables, all optional:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
 | `CUSTODIAN_STATE_DIR` | `./state` | Directory for local state (mostly advisory today) |
 | `CUSTODIAN_POLICY_PATH` | `./policy.yaml` | YAML policy file |
 | `CUSTODIAN_DATABASE_URL` | `sqlite:./state/custodian.db` | SQLite database URL |
-| `CUSTODIAN_PENDING_TTL_SECONDS` | `600` | Pending approval TTL (reserved for future backend) |
+| `CUSTODIAN_PENDING_TTL_SECONDS` | `600` | Pending approval time to live (reserved for a future approval backend) |
 
 ## Policy YAML
 
@@ -107,9 +88,13 @@ escalation:
   on_timeout: deny
 ```
 
+`load_policy` validates the full schema before returning a policy.
+
 ## Usage
 
 ### Evaluate a request directly
+
+`policy::decide` evaluates a `SpendRequest` against an `AuthorityState` and a `Policy` and returns a `Decision` with a `Verdict` and a reason.
 
 ```rust
 use custodian_kernel::{
@@ -140,11 +125,13 @@ async fn main() {
     .await
     .unwrap();
 
-    println!("{:?} — {}", decision.verdict, decision.reason);
+    println!("{:?}: {}", decision.verdict, decision.reason);
 }
 ```
 
 ### Wrap a call with `govern_call`
+
+`govern::govern_call` wraps an arbitrary async closure in a `GovernContext`, so the action only runs when the verdict allows it, and can write to an `AuditLog`.
 
 ```rust
 use custodian_kernel::{
@@ -184,6 +171,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Use a session
 
+`session::CustodianSession` tracks spend across a sequence of requests and enforces a band ceiling on sub-sessions.
+
 ```rust
 use custodian_kernel::{
     policy::{minimal_policy, storage::NoopDailyEnvelopeStorage},
@@ -213,20 +202,46 @@ async fn main() {
 }
 ```
 
+`policy::minimal_policy` builds a small in-memory policy for tests and examples.
+
+## Project status
+
+This is an early port of the core model of the Python kernel, not a full reproduction. See the upstream repository for the original scope.
+
+### What is ported
+
+- `Band` / `AuthorityState` / `SpendRequest` / `Decision` / `Verdict`
+- YAML policy loading and validation (`Policy`, `BandConfig`, `Rule`, `MatchCondition`, `EscalationConfig`)
+- Policy evaluation: per-band caps, session caps, daily envelope, margin gate, self-dealing detection, automatic downgrade after a task (`band_after_task`), rule-based band assignment, and fail-closed handling when a band is missing
+- `GovernContext` and the `govern_call` wrapper for running arbitrary async work under kernel control
+- `CustodianSession` and sub-sessions with parent-band ceiling enforcement
+- SQLite-backed `AuditLog` and `KillSwitch` with embedded migrations
+- `GovernedReceipt` with a SHA-256 fingerprint and `verify()`
+- Three bundled skill stubs (`http_get`, `shell_exec`, `stripe_refund_placeholder`)
+- A typed error hierarchy
+
+### What is not implemented (for now)
+
+- **Human approval backends.** Upstream ships a `twilio_verify` backend that sends a code to an operator's phone and confirms it before allowing an escalated spend. That backend is not implemented here, and the `EscalationRequired` branch of `govern_call` returns without contacting anything. Adding one means implementing the `ApprovalBackend` trait, wiring it into the `EscalationRequired` branch of `govern_call`, and reading `band_cfg.approval_backend` from the policy. The schema already reserves `approval_backend: "twilio_verify" | "none"`, so no schema change is needed.
+- **The wider skill set.** Only the three stubs above exist. Adding a skill means implementing its executor and declaring a band and description in the registry.
+- **Claim verification.** The deterministic claim verifier (`CONTRADICTED` / `VERIFIED` / `UNVERIFIABLE`) from upstream is not ported.
+- **Web framework middleware.** The upstream ASGI (Asynchronous Server Gateway Interface) middleware for FastAPI, Flask, and Starlette is not ported.
+- **Persistence beyond SQLite.** Upstream persisted `authority.json` and `pending_approval.json` on disk. Here session spend is held in memory; only audit and kill-switch state go to SQLite.
+
 ## Architecture notes
 
 - **Tokio + SQLx**: async runtime with SQLite for audit and kill-switch persistence.
-- **Migrations**: embedded in `migrations/20250101000001_init.sql`, applied automatically by `setup_database`.
+- **Migrations**: `migrations/20250101000001_init.sql`, applied automatically by `setup_database`.
 - **Seams**:
-  - `DailyEnvelopeStorage` is the seam for spend-window queries; `SqliteDailyEnvelopeStorage` and `NoopDailyEnvelopeStorage` are the two shipped adapters.
+  - `DailyEnvelopeStorage` is the seam for spend-window queries. `SqliteDailyEnvelopeStorage` and `NoopDailyEnvelopeStorage` are the two shipped adapters.
   - `govern_call` is the seam for wrapping arbitrary agent actions.
-  - Policy loading is a seam; `load_policy` validates the full YAML schema before returning.
+  - Policy loading is a seam; `load_policy` validates the YAML before returning.
 
-## Known gaps and divergences from the Python kernel
+## Known gaps
 
-1. **Twilio / human escalation backend** is not implemented. The `EscalationRequired` branch in `govern_call` returns without contacting any backend. Adding Twilio Verify is the most natural next step.
-2. **Session spend is in-memory only**; the original persisted `authority.json`. Restarting the process resets the session budget.
-3. **Autorank** was simplified: the port downgrades on any recorded session spend rather than per-agent with a TTL.
+1. No human approval backend. Adding Twilio Verify is the most natural next step.
+2. Session spend is in-memory only, so restarting the process resets the session budget.
+3. Automatic band downgrade is simplified: the port downgrades on any recorded session spend rather than tracking per-agent state with a time to live.
 
 ## Testing
 
@@ -234,10 +249,10 @@ async fn main() {
 cargo test
 ```
 
-Current tests cover:
+The integration tests live in `tests/integration_tests.rs`. They cover:
 
 - Self-approval regression
-- Autonomous / escalation / denied verdicts
+- Autonomous, escalation, and denied verdicts
 - Kill switch
 - Receipt tamper detection
 - Sub-session band ceiling
