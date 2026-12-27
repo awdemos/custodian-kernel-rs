@@ -1,12 +1,5 @@
 # custodian-kernel (Rust port)
 
-<!-- product-intro-video -->
-<a href="https://github.com/awdemos/custodian-kernel-rs/releases/download/intro-video/awdemos-custodian-kernel-rs-intro.mp4?v=3"><img src="https://github.com/awdemos/custodian-kernel-rs/releases/download/intro-video/awdemos-custodian-kernel-rs-preview.gif?v=3" alt="Custodian Kernel intro video preview (click for full video with sound)" width="100%"></a>
-
-<p align="center"><a href="https://github.com/awdemos/custodian-kernel-rs/releases/download/intro-video/awdemos-custodian-kernel-rs-intro.mp4?v=3">Watch or download the intro video with sound (MP4)</a> | <a href="https://github.com/awdemos/custodian-kernel-rs/releases/download/intro-video/awdemos-custodian-kernel-rs-poster.jpg?v=3">Poster image</a></p>
-<!-- /product-intro-video -->
-
-
 A Rust implementation of the [custodian-kernel](https://github.com/KeyArgo/custodian-kernel) authority-and-spend kernel for AI agents. It sits outside the agent and checks each proposed action against a policy before the action runs.
 
 > **Disclaimer:** This is beta software. Use it at your own risk. It is not a substitute for financial, legal, or safety review, and the maintainers assume no liability for decisions made by agents governed by this crate.
