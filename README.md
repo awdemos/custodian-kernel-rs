@@ -1,5 +1,7 @@
 # custodian-kernel (Rust port)
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 A Rust implementation of the [custodian-kernel](https://github.com/KeyArgo/custodian-kernel) authority-and-spend kernel for AI agents. It sits outside the agent and checks each proposed action against a policy before the action runs.
 
 > **Disclaimer:** This is beta software. Use it at your own risk. It is not a substitute for financial, legal, or safety review, and the maintainers assume no liability for decisions made by agents governed by this crate.
